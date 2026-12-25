@@ -464,7 +464,7 @@ function showApp(a) {
     <button data-act="share">${icon('share')}Share</button>
     <button data-act="copy">${icon('link')}Copy link</button>
   </div>
-  ${verified(a) ? `<div class="note" style="color:var(--green);border:1px solid var(--green)">${icon('shield')}<span style="color:var(--green)">Verified developer listing on ${CONFIG.STORE}.</span></div>` : `<div class="note">${icon('info')}<span>This developer is not verified. Install only if you trust them.</span></div>`}
+  ${a.devVerified ? `<div class="note" style="color:var(--green);border:1px solid var(--green)">${icon('shield')}<span style="color:var(--green)">Verified developer listing on ${CONFIG.STORE}.</span></div>` : `<div class="note">${icon('info')}<span>This developer is not verified. Install only if you trust them.</span></div>`}
   ${a.videoKey || video || shots.length ? `<div class="sec"><div class="hscroll shots">${a.videoKey ? '<video id="appVideo" controls playsinline preload="metadata"></video>' : ''}${video ? `<iframe src="${video}" allow="autoplay; encrypted-media; fullscreen" allowfullscreen title="Preview video"></iframe>` : ''}${shots.map((s, i) => `<img src="${esc(s)}" alt="Screenshot ${i + 1}" data-act="shot" data-v="${i}">`).join('')}</div></div>` : ''}
   <div class="sec pad"><h3 style="margin-bottom:8px">About this app</h3><p class="body clamp" id="about">${esc(a.description || 'No description yet.')}</p><button class="link" data-act="more">Read more</button>
     <div class="chips" style="padding:6px 0">${[...new Map([a.category, ...(a.tags || [])].filter(Boolean).map(t => [String(t).toLowerCase(), t])).values()].map(t => `<button class="chip" data-act="tag" data-v="${esc(t)}">${esc(t)}</button>`).join('')}</div></div>
