@@ -69,6 +69,17 @@ async function show(t) {
 }
 
 /* apps */
+const mb = b => b > 0 ? (b / 1048576).toFixed(2) : '';
+async function githubSize(link) {
+  const m = link.match(/^https:\/\/github\.com\/([^/]+)\/([^/]+)\/releases\/(?:download\/([^/]+)|latest\/download)\/([^/?#]+)$/);
+  if (!m) return 0;
+  const [, owner, repo, tag, file] = m;
+  try {
+    const r = await fetch(`https://api.github.com/repos/${owner}/${repo}/releases/${tag ? 'tags/' + tag : 'latest'}`);
+    const found = (await r.json()).assets?.find(x => x.name === decodeURIComponent(file));
+    return found?.size || 0;
+  } catch { return 0; }
+}
 function image(file, max, quality) {
   return new Promise((ok, no) => {
     const i = new Image();
@@ -105,6 +116,7 @@ function editor(a = {}) {
   const check = (k, label, on) => `<label class="inline"><input type="checkbox" id="f_${k}" ${on ? 'checked' : ''}>${label}</label>`;
   $('main').innerHTML = `<form id="edit" class="card"><h2>${a.id ? 'Edit ' + esc(a.name) : 'New app'}</h2>
     ${TEXT.map(([k, l]) => `<label>${l}<input id="f_${k}" value="${esc(k === 'tags' ? (a.tags || []).join(', ') : a[k] || '')}" ${k === 'name' || k === 'developer' || k === 'version' ? 'required' : ''}></label>`).join('')}
+    <label>APK size in MB (for APK links only. GitHub release links fill this by themselves)<input id="f_sizeMb" type="number" min="0" step="0.01" value="${a.fileKey ? '' : mb(a.fileSize)}"></label>
     <label>Description<textarea id="f_description" rows="4">${esc(a.description)}</textarea></label>
     <label>What's new, one line each<textarea id="f_changelog" rows="3">${esc((a.changelog || []).join('\n'))}</textarea></label>
     <label>Data safety, one line each<textarea id="f_privacyData" rows="3">${esc((a.privacyData || []).join('\n'))}</textarea></label>
@@ -132,7 +144,12 @@ function editor(a = {}) {
       if (file && a.id && a.fileKey && data.version === a.version) throw new Error('Change the version number so users see the Update button.');
       if (!file && !a.fileKey && !data.downloadUrl) throw new Error('Choose an APK file or add an APK link.');
       if (file) { progress('Checking the file…'); uploaded = await uploadApk(file, progress); Object.assign(data, {fileKey:uploaded.fileKey, fileSize:uploaded.size, downloadUrl:''}); }
-      else if (data.downloadUrl && a.fileKey) data.fileKey = '';
+      else if (data.downloadUrl && data.downloadUrl !== a.downloadUrl && a.fileKey) data.fileKey = '';
+      else if (a.fileKey) Object.assign(data, {fileKey:a.fileKey, fileSize:a.fileSize, downloadUrl:''});
+      if (!file && !data.fileKey && data.downloadUrl) {
+        const typed = $('f_sizeMb').value, changed = typed !== mb(a.fileSize);
+        data.fileSize = await githubSize(data.downloadUrl) || (changed ? Math.round((Number(typed) || 0) * 1048576) : data.downloadUrl === a.downloadUrl ? a.fileSize || 0 : 0);
+      }
       data.lastUpdated = file || !a.id ? new Date().toISOString() : a.lastUpdated || new Date().toISOString();
       await api('/apps/save', {id:a.id, data});
       uploaded = null;
