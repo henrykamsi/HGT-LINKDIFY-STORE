@@ -5,7 +5,7 @@
 nav{display:flex;gap:6px;overflow-x:auto;padding-bottom:10px}button{background:#0b57d0;color:#fff;border:0;border-radius:20px;padding:10px 16px;font:inherit;text-transform:none;white-space:nowrap}
 nav button{background:#fff;color:#1f1f1f;text-transform:capitalize}nav button.on{background:#d3e3fd}button.ghost{background:#fff;color:#0b57d0;border:1px solid #c4c7c5}button.danger{background:#b3261e}button:disabled{opacity:.5}
 .card{background:#fff;border-radius:16px;padding:16px;margin:10px 0}.narrow{max-width:380px;margin:40px auto}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.grow{flex:1;min-width:180px}
-label{display:block;margin:10px 0;font-size:13px;color:#5f6368}.inline{display:flex;gap:8px;color:#1f1f1f}input:not([type=checkbox]),textarea{display:block;width:100%;margin-top:4px;padding:11px;border:1px solid #c4c7c5;border-radius:10px;font:inherit}
+label{display:block;margin:10px 0;font-size:13px;color:#5f6368}.inline{display:flex;gap:8px;color:#1f1f1f}input:not([type=checkbox]),select,textarea{display:block;width:100%;margin-top:4px;padding:11px;border:1px solid #c4c7c5;border-radius:10px;font:inherit}
 form>button{margin:8px 8px 0 0}small{display:block;color:#5f6368;word-break:break-word}meter{width:100%}#msg{position:sticky;top:0;background:#d3e3fd;padding:12px;border-radius:10px;z-index:2}#msg.bad,p.bad{background:#f9dedc;color:#8c1d18;padding:10px;border-radius:10px}
 .bubble{background:#fff;padding:10px 14px;border-radius:16px;margin:8px 40px 8px 0;white-space:pre-wrap}.bubble.mine{background:#d3e3fd;margin:8px 0 8px 40px}
 </style></head><body>
@@ -56,7 +56,7 @@ async function enter() {
     return;
   }
   say('');
-  $('root').innerHTML = `<nav>${['apps','storage','downloads','messages','settings'].map(t => `<button data-tab="${t}">${t}</button>`).join('')}<button id="out">Sign out</button></nav><main id="main"></main>`;
+  $('root').innerHTML = `<nav>${['apps','knowledge','ai','reviews','insights','storage','downloads','messages','settings'].map(t => `<button data-tab="${t}">${t}</button>`).join('')}<button id="out">Sign out</button></nav><main id="main"></main>`;
   document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => show(b.dataset.tab));
   $('out').onclick = () => A.signOut(auth);
   show('apps');
@@ -111,12 +111,15 @@ async function uploadApk(file, progress, type = 'application/vnd.android.package
   }
 }
 const seconds = file => new Promise(ok => { const v = document.createElement('video'); v.preload = 'metadata'; v.onloadedmetadata = () => { URL.revokeObjectURL(v.src); ok(v.duration); }; v.onerror = () => ok(0); v.src = URL.createObjectURL(file); });
-const TEXT = [['name','App name'], ['developer','Developer'], ['category','Category (games, finance, utilities…)'], ['version','Version'], ['packageName','Package name'], ['ageRating','Age rating'], ['tags','Tags, separated by commas'], ['youtubeUrl','YouTube link (optional)'], ['devEmail','Developer email'], ['devWebsite','Developer website'], ['devPhone','Developer phone'], ['downloadUrl','APK link (only if you do not upload a file)']];
+const TEXT = [['name','App name'], ['developer','Developer'], ['category','Category (games, finance, utilities…)'], ['version','Version'], ['packageName','Package name'], ['ageRating','Age rating'], ['tags','Tags, separated by commas'], ['youtubeUrl','YouTube link (optional)'], ['devEmail','Developer email'], ['devWebsite','Developer website'], ['devPhone','Developer phone'], ['devRealName','Developer real name'], ['collection','Home row group (apps with the same name sit together)'], ['linkdifyId','Linkdify ID'], ['suspensionReason','Suspension reason (shown when suspended)'], ['downloadUrl','APK link (only if you do not upload a file)']];
 function editor(a = {}) {
   let logo = a.logo || '', shots = a.screenshots || [];
   const check = (k, label, on) => `<label class="inline"><input type="checkbox" id="f_${k}" ${on ? 'checked' : ''}>${label}</label>`;
   $('main').innerHTML = `<form id="edit" class="card"><h2>${a.id ? 'Edit ' + esc(a.name) : 'New app'}</h2>
     ${TEXT.map(([k, l]) => `<label>${l}<input id="f_${k}" value="${esc(k === 'tags' ? (a.tags || []).join(', ') : a[k] || '')}" ${k === 'name' || k === 'developer' || k === 'version' ? 'required' : ''}></label>`).join('')}
+    <label>Developer social links, one per line: name then link<textarea id="f_social" rows="3">${esc(Object.entries(a.devSocial || {}).map(([k, v]) => k + ' ' + v).join('\n'))}</textarea></label>
+    <label>Developer logo ${a.devLogo ? '(choose only to replace)' : ''}<input type="file" id="devLogo" accept="image/*"></label>
+    <label>Price in ₦ (for paid apps)<input id="f_price" type="number" min="0" value="${esc(a.price || '')}"></label>
     <label>APK size in MB (for APK links only. GitHub release links fill this by themselves)<input id="f_sizeMb" type="number" min="0" step="0.01" value="${a.fileKey ? '' : mb(a.fileSize)}"></label>
     <label>Description<textarea id="f_description" rows="4">${esc(a.description)}</textarea></label>
     <label>What's new, one line each<textarea id="f_changelog" rows="3">${esc((a.changelog || []).join('\n'))}</textarea></label>
@@ -126,7 +129,7 @@ function editor(a = {}) {
     <label>Preview video from your phone, up to 2 minutes, MP4 works best ${a.videoKey ? '(saved. Choose only to replace)' : ''}<input type="file" id="video" accept="video/*"></label>
     ${a.videoKey ? '<label class="inline"><input type="checkbox" id="dropVideo">Remove the saved video</label>' : ''}
     <label>APK file ${a.fileKey ? `(stored, ${size(a.fileSize)}. Choose only to update)` : ''}<input type="file" id="apk" accept=".apk"></label>
-    ${check('isPublished', 'Visible in the store', a.isPublished !== false)}${check('isSuspended', 'Suspended (cannot download)', a.isSuspended)}${check('isSpecial', 'Featured on the home screen', a.isSpecial)}${check('devVerified', 'Verified developer', a.devVerified)}
+    ${check('isPublished', 'Visible in the store', a.isPublished !== false)}${check('isSuspended', 'Suspended (cannot download)', a.isSuspended)}${check('isSpecial', 'Featured on the home screen', a.isSpecial)}${check('devVerified', 'Verified developer', a.devVerified)}${check('isSecured', 'Secured app (green shield)', a.isSecured)}${check('isAdult', 'Adults only (18+)', a.isAdult)}${check('isPaid', 'Paid app (online payment is not set up yet)', a.isPaid)}
     <p id="progress"></p><button id="savebtn">Save</button><button type="button" class="ghost" id="cancel">Cancel</button></form>`;
   $('cancel').onclick = () => show('apps');
   $('edit').onsubmit = async e => {
@@ -138,10 +141,13 @@ function editor(a = {}) {
       const data = Object.fromEntries(TEXT.map(([k]) => [k, val(k)]));
       data.tags = val('tags').split(',').map(x => x.trim()).filter(Boolean);
       data.description = val('description'); data.changelog = lines('changelog'); data.privacyData = lines('privacyData');
-      for (const k of ['isPublished','isSuspended','isSpecial','devVerified']) data[k] = $('f_' + k).checked;
+      for (const k of ['isPublished','isSuspended','isSpecial','devVerified','isSecured','isAdult','isPaid']) data[k] = $('f_' + k).checked;
       if ($('logo').files[0]) logo = await image($('logo').files[0], 256, .85);
       if ($('shots').files.length) shots = await Promise.all([...$('shots').files].slice(0, 6).map(f => image(f, 960, .7)));
       data.logo = logo; data.screenshots = shots;
+      data.price = Number($('f_price').value) || 0;
+      data.devSocial = Object.fromEntries(lines('social').map(l => { const i = l.lastIndexOf(' '); return i > 0 ? [l.slice(0, i).trim().replace(/[.\/\[\]*~]/g, ''), l.slice(i + 1)] : ['Link', l]; }));
+      data.devLogo = $('devLogo').files[0] ? await image($('devLogo').files[0], 256, .85) : a.devLogo || '';
       if (JSON.stringify(data).length > 900000) throw new Error('The pictures are too large. Use fewer screenshots.');
       const file = $('apk').files[0];
       if (file && a.id && a.fileKey && data.version === a.version) throw new Error('Change the version number so users see the Update button.');
@@ -188,6 +194,49 @@ const VIEWS = {
       if (!confirm(`Delete ${a.name} and its APK? This cannot be undone.`)) return;
       try { if (a.videoKey) await api('/file/delete', {key:a.videoKey}).catch(() => {}); if (a.fileKey) await api('/file/delete', {key:a.fileKey}); await api('/apps/delete', {id:a.id}); show('apps'); } catch (e) { problem(e); }
     });
+  },
+  async ai() {
+    const c = await api('/ai/get');
+    $('main').innerHTML = `<form id="aif" class="card"><h3>AI settings</h3><label>Provider<select id="prov">${[['gemini','Gemini'],['openai','OpenAI (GPT)'],['claude','Claude'],['groq','Groq']].map(([v, l]) => `<option value="${v}" ${c.provider === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label>API key ${c.hasKey ? '(saved. Paste only to replace)' : ''}<input id="akey" type="password" autocomplete="new-password"></label>
+      <button type="button" class="ghost" id="load">Load models</button><label>Model<input id="model" list="models" value="${esc(c.model)}" autocomplete="off"><datalist id="models"></datalist></label><p id="found"></p>
+      <label>Chat messages per user each day<input id="lim" type="number" min="1" value="${c.dailyLimit}"></label><button>Save</button></form>`;
+    const body = () => ({provider:$('prov').value, apiKey:$('akey').value, model:$('model').value, dailyLimit:$('lim').value});
+    $('prov').onchange = () => { $('model').value = ''; $('models').innerHTML = ''; $('found').innerHTML = ''; };
+    $('load').onclick = async () => {
+      try {
+        const {models} = await api('/ai/models', body());
+        $('found').innerHTML = `<select id="pick"><option value="">Tap to choose from ${models.length} models</option>${models.map(m => `<option>${esc(m)}</option>`).join('')}</select>`;
+        $('pick').onchange = () => { $('model').value = $('pick').value; };
+      } catch (x) { problem(x); }
+    };
+    $('aif').onsubmit = async e => { e.preventDefault(); try { await api('/ai/save', body()); await show('ai'); say('AI settings saved.'); } catch (x) { problem(x); } };
+  },
+  async knowledge() {
+    const [{apps:all}, {list}] = await Promise.all([api('/apps/list'), api('/knowledge/list')]);
+    const saved = Object.fromEntries(list.map(k => [k.id, k.text]));
+    $('main').innerHTML = `<input id="find" type="search" placeholder="Search apps"><div id="klist"></div>`;
+    const edit = a => {
+      $('main').innerHTML = `<form id="kf" class="card"><h3>Knowledge: ${esc(a.name)}</h3><p>Write facts the AI may use: what the app does, what data it collects, how to sign up, features, common problems. Leave empty to remove.</p><textarea id="ktext" rows="14" maxlength="8000">${esc(saved[a.id] || 'What the app does:\n\nData it collects:\n\nHow to sign up:\n\nMain features:\n')}</textarea><button>Save knowledge</button><button type="button" class="ghost" id="back">Cancel</button></form>`;
+      $('back').onclick = () => show('knowledge');
+      $('kf').onsubmit = async e => { e.preventDefault(); try { await api('/knowledge/save', {appId:a.id, text:$('ktext').value}); await show('knowledge'); say('Knowledge saved.'); } catch (x) { problem(x); } };
+    };
+    const draw = () => {
+      const found = all.filter(a => String(a.name).toLowerCase().includes($('find').value.toLowerCase()));
+      $('klist').innerHTML = found.map((a, i) => `<div class="card row"><div class="grow"><b>${esc(a.name)}</b><small>${saved[a.id] ? 'Knowledge added' : 'No knowledge yet'}</small></div><button data-k="${i}">${saved[a.id] ? 'Edit knowledge' : 'Add knowledge'}</button></div>`).join('') || '<p>No app found.</p>';
+      document.querySelectorAll('[data-k]').forEach(b => b.onclick = () => edit(found[b.dataset.k]));
+    };
+    $('find').oninput = draw; draw();
+  },
+  async reviews() {
+    const [{list}, {apps:all}] = await Promise.all([api('/reviews/list'), api('/apps/list')]);
+    $('main').innerHTML = list.map(r => `<div class="card row"><div class="grow"><b>${esc(all.find(a => a.id === r.appId)?.name || r.appId)} · ${esc(r.stars)}★</b><small>${esc(r.userName)} · ${esc(when(r.createdAt))}</small><small>${esc(r.text)}</small></div><button class="danger" data-r="${esc(r.id)}">Delete</button></div>`).join('') || '<p>No reviews yet.</p>';
+    document.querySelectorAll('[data-r]').forEach(b => b.onclick = async () => { if (!confirm('Delete this review?')) return; try { await api('/reviews/delete', {id:b.dataset.r}); show('reviews'); } catch (x) { problem(x); } });
+  },
+  async insights() {
+    const [{trending, searches}, {apps:all}] = await Promise.all([api('/insights'), api('/apps/list')]);
+    $('main').innerHTML = `<div class="card"><h3>Trending, last 7 days</h3>${trending.map(([id, n]) => `<p>${esc(all.find(a => a.id === id)?.name || id)}: ${n}</p>`).join('') || '<p>No downloads yet.</p>'}</div>
+      <div class="card"><h3>Top searches</h3>${searches.map(s => `<p>${esc(s.query)}: ${esc(s.count)}</p>`).join('') || '<p>No searches yet.</p>'}</div>`;
   },
   async storage() {
     const {accounts, mail} = await api('/accounts/list');
