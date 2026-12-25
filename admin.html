@@ -88,7 +88,7 @@ function image(file, max, quality) {
     i.src = URL.createObjectURL(file);
   });
 }
-async function uploadApk(file, progress) {
+async function uploadApk(file, progress, type = 'application/vnd.android.package-archive') {
   const sha = [...new Uint8Array(await crypto.subtle.digest('SHA-1', await file.arrayBuffer()))].map(b => b.toString(16).padStart(2, '0')).join('');
   const skip = []; let last;
   for (;;) {
@@ -99,7 +99,7 @@ async function uploadApk(file, progress) {
         const x = new XMLHttpRequest(); x.open('POST', start.uploadUrl);
         x.setRequestHeader('Authorization', start.token);
         x.setRequestHeader('X-Bz-File-Name', start.fileName.split('/').map(encodeURIComponent).join('/'));
-        x.setRequestHeader('Content-Type', 'application/vnd.android.package-archive');
+        x.setRequestHeader('Content-Type', type);
         x.setRequestHeader('X-Bz-Content-Sha1', sha);
         x.upload.onprogress = e => progress(`Uploading to ${start.storageName}: ${Math.round(e.loaded / file.size * 100)}% (${size(e.loaded)} of ${size(file.size)})`);
         x.onload = () => x.status === 200 ? ok(JSON.parse(x.responseText)) : no(new Error('Upload refused by ' + start.storageName));
@@ -110,7 +110,8 @@ async function uploadApk(file, progress) {
     } catch (e) { last = e; skip.push(start.account); progress(e.message + '. Trying the next storage…'); }
   }
 }
-const TEXT = [['name','App name'], ['developer','Developer'], ['category','Category (games, finance, utilities…)'], ['version','Version'], ['packageName','Package name'], ['ageRating','Age rating'], ['tags','Tags, separated by commas'], ['youtubeUrl','YouTube link'], ['devEmail','Developer email'], ['devWebsite','Developer website'], ['devPhone','Developer phone'], ['downloadUrl','APK link (only if you do not upload a file)']];
+const seconds = file => new Promise(ok => { const v = document.createElement('video'); v.preload = 'metadata'; v.onloadedmetadata = () => { URL.revokeObjectURL(v.src); ok(v.duration); }; v.onerror = () => ok(0); v.src = URL.createObjectURL(file); });
+const TEXT = [['name','App name'], ['developer','Developer'], ['category','Category (games, finance, utilities…)'], ['version','Version'], ['packageName','Package name'], ['ageRating','Age rating'], ['tags','Tags, separated by commas'], ['youtubeUrl','YouTube link (optional)'], ['devEmail','Developer email'], ['devWebsite','Developer website'], ['devPhone','Developer phone'], ['downloadUrl','APK link (only if you do not upload a file)']];
 function editor(a = {}) {
   let logo = a.logo || '', shots = a.screenshots || [];
   const check = (k, label, on) => `<label class="inline"><input type="checkbox" id="f_${k}" ${on ? 'checked' : ''}>${label}</label>`;
@@ -122,6 +123,8 @@ function editor(a = {}) {
     <label>Data safety, one line each<textarea id="f_privacyData" rows="3">${esc((a.privacyData || []).join('\n'))}</textarea></label>
     <label>Logo ${logo ? '(choose only to replace)' : ''}<input type="file" id="logo" accept="image/*"></label>
     <label>Screenshots, up to 6 ${shots.length ? `(${shots.length} saved, choosing new ones replaces them)` : ''}<input type="file" id="shots" accept="image/*" multiple></label>
+    <label>Preview video from your phone, up to 2 minutes, MP4 works best ${a.videoKey ? '(saved. Choose only to replace)' : ''}<input type="file" id="video" accept="video/*"></label>
+    ${a.videoKey ? '<label class="inline"><input type="checkbox" id="dropVideo">Remove the saved video</label>' : ''}
     <label>APK file ${a.fileKey ? `(stored, ${size(a.fileSize)}. Choose only to update)` : ''}<input type="file" id="apk" accept=".apk"></label>
     ${check('isPublished', 'Visible in the store', a.isPublished !== false)}${check('isSuspended', 'Suspended (cannot download)', a.isSuspended)}${check('isSpecial', 'Featured on the home screen', a.isSpecial)}${check('devVerified', 'Verified developer', a.devVerified)}
     <p id="progress"></p><button id="savebtn">Save</button><button type="button" class="ghost" id="cancel">Cancel</button></form>`;
@@ -129,7 +132,7 @@ function editor(a = {}) {
   $('edit').onsubmit = async e => {
     e.preventDefault(); say(''); $('savebtn').disabled = true;
     const progress = t => { $('progress').textContent = t; };
-    let uploaded = null;
+    let uploaded = null, clip = null;
     try {
       const val = k => $('f_' + k).value.trim(), lines = k => val(k).split('\n').map(x => x.trim()).filter(Boolean);
       const data = Object.fromEntries(TEXT.map(([k]) => [k, val(k)]));
@@ -143,6 +146,10 @@ function editor(a = {}) {
       const file = $('apk').files[0];
       if (file && a.id && a.fileKey && data.version === a.version) throw new Error('Change the version number so users see the Update button.');
       if (!file && !a.fileKey && !data.downloadUrl) throw new Error('Choose an APK file or add an APK link.');
+      const video = $('video').files[0];
+      if (video) { const s = await seconds(video); if (!s) throw new Error('That video could not be read. Use an MP4.'); if (s > 121) throw new Error('The video is longer than 2 minutes.'); }
+      data.videoKey = $('dropVideo')?.checked ? '' : a.videoKey || '';
+      if (video) { clip = await uploadApk(video, progress, video.type || 'video/mp4'); data.videoKey = clip.fileKey; }
       if (file) { progress('Checking the file…'); uploaded = await uploadApk(file, progress); Object.assign(data, {fileKey:uploaded.fileKey, fileSize:uploaded.size, downloadUrl:''}); }
       else if (data.downloadUrl && data.downloadUrl !== a.downloadUrl && a.fileKey) data.fileKey = '';
       else if (a.fileKey) Object.assign(data, {fileKey:a.fileKey, fileSize:a.fileSize, downloadUrl:''});
@@ -153,9 +160,18 @@ function editor(a = {}) {
       data.lastUpdated = file || !a.id ? new Date().toISOString() : a.lastUpdated || new Date().toISOString();
       await api('/apps/save', {id:a.id, data});
       uploaded = null;
+      let lost = false;
+      if (clip) {
+        const list = (await api('/apps/list')).apps;
+        lost = !list.some(x => (!a.id || x.id === a.id) && x.videoKey === clip.fileKey);
+        if (lost) await api('/file/delete', {key:clip.fileKey}).catch(() => {});
+        clip = null;
+      }
+      if (!lost && a.videoKey && data.videoKey !== a.videoKey) await api('/file/delete', {key:a.videoKey}).catch(() => {});
       if (a.fileKey && data.fileKey !== undefined && data.fileKey !== a.fileKey) await api('/file/delete', {key:a.fileKey}).catch(() => {});
-      await show('apps'); say('Saved. A new upload can take a minute before it downloads.');
+      await show('apps'); say(lost ? 'App saved, but your server did not keep the video. The server code needs an update.' : 'Saved. A new upload can take a minute before it downloads.', lost);
     } catch (x) {
+      if (clip) await api('/file/delete', {key:clip.fileKey}).catch(() => {});
       if (uploaded) await api('/file/delete', {key:uploaded.fileKey}).catch(() => {});
       $('savebtn').disabled = false; progress(''); problem(x);
     }
@@ -170,7 +186,7 @@ const VIEWS = {
     document.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
       const a = apps[b.dataset.del];
       if (!confirm(`Delete ${a.name} and its APK? This cannot be undone.`)) return;
-      try { if (a.fileKey) await api('/file/delete', {key:a.fileKey}); await api('/apps/delete', {id:a.id}); show('apps'); } catch (e) { problem(e); }
+      try { if (a.videoKey) await api('/file/delete', {key:a.videoKey}).catch(() => {}); if (a.fileKey) await api('/file/delete', {key:a.fileKey}); await api('/apps/delete', {id:a.id}); show('apps'); } catch (e) { problem(e); }
     });
   },
   async storage() {
