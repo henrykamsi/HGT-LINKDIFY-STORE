@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>HGT Store Dashboard</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:Roboto,system-ui,sans-serif;background:#f1f4f9;color:#1f1f1f;padding:12px;max-width:720px;margin:auto}
+nav{display:flex;gap:6px;overflow-x:auto;padding-bottom:10px}button{background:#0b57d0;color:#fff;border:0;border-radius:20px;padding:10px 16px;font:inherit;text-transform:none;white-space:nowrap}
+nav button{background:#fff;color:#1f1f1f;text-transform:capitalize}nav button.on{background:#d3e3fd}button.ghost{background:#fff;color:#0b57d0;border:1px solid #c4c7c5}button.danger{background:#b3261e}button:disabled{opacity:.5}
+.card{background:#fff;border-radius:16px;padding:16px;margin:10px 0}.narrow{max-width:380px;margin:40px auto}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.grow{flex:1;min-width:180px}
+label{display:block;margin:10px 0;font-size:13px;color:#5f6368}.inline{display:flex;gap:8px;color:#1f1f1f}input:not([type=checkbox]),textarea{display:block;width:100%;margin-top:4px;padding:11px;border:1px solid #c4c7c5;border-radius:10px;font:inherit}
+form>button{margin:8px 8px 0 0}small{display:block;color:#5f6368;word-break:break-word}meter{width:100%}#msg{position:sticky;top:0;background:#d3e3fd;padding:12px;border-radius:10px;z-index:2}#msg.bad,p.bad{background:#f9dedc;color:#8c1d18;padding:10px;border-radius:10px}
+.bubble{background:#fff;padding:10px 14px;border-radius:16px;margin:8px 40px 8px 0;white-space:pre-wrap}.bubble.mine{background:#d3e3fd;margin:8px 0 8px 40px}
+</style></head><body>
+<p id="msg" hidden></p><div id="root"><p>Loading…</p></div>
+<script type="module">
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const size = b => !(b > 0) ? '0 MB' : b < 1073741824 ? (b / 1048576).toFixed(1) + ' MB' : (b / 1073741824).toFixed(2) + ' GB';
+const when = v => v?.seconds ? new Date(v.seconds * 1000).toLocaleString() : '';
+const base = 'https://www.gstatic.com/firebasejs/10.8.0/firebase-';
+const [core, F, A] = await Promise.all([import(base + 'app.js'), import(base + 'firestore.js'), import(base + 'auth.js')]);
+const app = core.initializeApp({apiKey:'AIzaSyBFtAVBpkzjVkkI_Xnu9wfALxDwuG3LXAM', authDomain:'hgt-linkdify.firebaseapp.com', projectId:'hgt-linkdify', appId:'1:990084898335:web:ad1117316a12ca98363f2a'});
+const db = F.getFirestore(app), auth = A.getAuth(app);
+let server = '', apps = [], tab = 'apps', stopChat = null;
+
+const say = (t, bad) => { const m = $('msg'); m.textContent = t; m.className = bad ? 'bad' : ''; m.hidden = !t; };
+const problem = e => say(e.code === 'permission-denied' ? 'Firebase blocked this. Publish the rules with your admin UID.' : e.message || 'Something went wrong', true);
+async function api(path, body = {}) {
+  if (!server) throw new Error('Add your server address in Settings first');
+  const r = await fetch(server + path, {method:'POST', headers:{Authorization:'Bearer ' + await auth.currentUser.getIdToken(), 'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error || 'Server error ' + r.status);
+  return d;
+}
+const all = async q => { const out = []; (await F.getDocs(q)).forEach(d => out.push({...d.data(), id:d.id})); return out; };
+
+/* sign in */
+function loginView() {
+  $('root').innerHTML = `<form id="login" class="card narrow"><h2>Store dashboard</h2><label>Email<input id="email" type="email" autocomplete="username" required></label><label>Password<input id="pass" type="password" autocomplete="current-password" required></label><button>Sign in</button><button type="button" class="ghost" id="forgot">Forgot password</button></form>`;
+  $('login').onsubmit = async e => { e.preventDefault(); say(''); try { await A.signInWithEmailAndPassword(auth, $('email').value.trim(), $('pass').value); } catch { say('Email or password is incorrect.', true); } };
+  $('forgot').onclick = async () => { if (!$('email').value) return say('Type your email first.', true); await A.sendPasswordResetEmail(auth, $('email').value.trim()).catch(() => {}); say('If that account exists, a reset link was sent.'); };
+}
+A.onAuthStateChanged(auth, async user => {
+  stopChat?.();
+  if (!user) return loginView();
+  try { await F.getDocs(F.query(F.collection(db, 'downloads'), F.limit(1))); }
+  catch (e) { await A.signOut(auth); return say(e.code === 'permission-denied' ? 'This account is not the admin. Check the UID in your Firebase rules: ' + user.uid : e.message, true); }
+  server = (await F.getDoc(F.doc(db, 'settings', 'public'))).data()?.workerUrl || '';
+  $('root').innerHTML = `<nav>${['apps','storage','downloads','messages','settings'].map(t => `<button data-tab="${t}">${t}</button>`).join('')}<button id="out">Sign out</button></nav><main id="main"></main>`;
+  document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => show(b.dataset.tab));
+  $('out').onclick = () => A.signOut(auth);
+  if (server) api('/accounts/list').catch(() => {});
+  show(server ? 'apps' : 'settings');
+});
+async function show(t) {
+  tab = t; say(''); stopChat?.(); stopChat = null;
+  document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
+  $('main').innerHTML = '<p>Loading…</p>';
+  try { await VIEWS[t](); } catch (e) { $('main').innerHTML = ''; problem(e); }
+}
+
+/* apps */
+function image(file, max, quality) {
+  return new Promise((ok, no) => {
+    const i = new Image();
+    i.onload = () => { const k = Math.min(1, max / Math.max(i.width, i.height)), c = document.createElement('canvas'); c.width = i.width * k; c.height = i.height * k; const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(i, 0, 0, c.width, c.height); URL.revokeObjectURL(i.src); ok(c.toDataURL('image/jpeg', quality)); };
+    i.onerror = () => no(new Error('That picture could not be read'));
+    i.src = URL.createObjectURL(file);
+  });
+}
+async function uploadApk(file, progress) {
+  const sha = [...new Uint8Array(await crypto.subtle.digest('SHA-1', await file.arrayBuffer()))].map(b => b.toString(16).padStart(2, '0')).join('');
+  const skip = []; let last;
+  for (;;) {
+    let start;
+    try { start = await api('/upload/start', {size:file.size, name:file.name, skip}); } catch (e) { throw last ? new Error(last.message + '. ' + e.message) : e; }
+    try {
+      const sent = await new Promise((ok, no) => {
+        const x = new XMLHttpRequest(); x.open('POST', start.uploadUrl);
+        x.setRequestHeader('Authorization', start.token);
+        x.setRequestHeader('X-Bz-File-Name', start.fileName.split('/').map(encodeURIComponent).join('/'));
+        x.setRequestHeader('Content-Type', 'application/vnd.android.package-archive');
+        x.setRequestHeader('X-Bz-Content-Sha1', sha);
+        x.upload.onprogress = e => progress(`Uploading to ${start.storageName}: ${Math.round(e.loaded / file.size * 100)}% (${size(e.loaded)} of ${size(file.size)})`);
+        x.onload = () => x.status === 200 ? ok(JSON.parse(x.responseText)) : no(new Error('Upload refused by ' + start.storageName));
+        x.onerror = () => no(new Error('Upload to ' + start.storageName + ' failed (check its CORS rule)'));
+        x.send(file);
+      });
+      return await api('/upload/done', {account:start.account, fileName:start.fileName, fileId:sent.fileId});
+    } catch (e) { last = e; skip.push(start.account); progress(e.message + '. Trying the next storage…'); }
+  }
+}
+const TEXT = [['name','App name'], ['developer','Developer'], ['category','Category (games, finance, utilities…)'], ['version','Version'], ['packageName','Package name'], ['ageRating','Age rating'], ['tags','Tags, separated by commas'], ['youtubeUrl','YouTube link'], ['devEmail','Developer email'], ['devWebsite','Developer website'], ['devPhone','Developer phone'], ['downloadUrl','APK link (only if you do not upload a file)']];
+function editor(a = {}) {
+  let logo = a.logo || '', shots = a.screenshots || [];
+  const check = (k, label, on) => `<label class="inline"><input type="checkbox" id="f_${k}" ${on ? 'checked' : ''}>${label}</label>`;
+  $('main').innerHTML = `<form id="edit" class="card"><h2>${a.id ? 'Edit ' + esc(a.name) : 'New app'}</h2>
+    ${TEXT.map(([k, l]) => `<label>${l}<input id="f_${k}" value="${esc(k === 'tags' ? (a.tags || []).join(', ') : a[k] || '')}" ${k === 'name' || k === 'developer' || k === 'version' ? 'required' : ''}></label>`).join('')}
+    <label>Description<textarea id="f_description" rows="4">${esc(a.description)}</textarea></label>
+    <label>What's new, one line each<textarea id="f_changelog" rows="3">${esc((a.changelog || []).join('\n'))}</textarea></label>
+    <label>Data safety, one line each<textarea id="f_privacyData" rows="3">${esc((a.privacyData || []).join('\n'))}</textarea></label>
+    <label>Logo ${logo ? '(choose only to replace)' : ''}<input type="file" id="logo" accept="image/*"></label>
+    <label>Screenshots, up to 6 ${shots.length ? `(${shots.length} saved, choosing new ones replaces them)` : ''}<input type="file" id="shots" accept="image/*" multiple></label>
+    <label>APK file ${a.fileKey ? `(stored, ${size(a.fileSize)}. Choose only to update)` : ''}<input type="file" id="apk" accept=".apk"></label>
+    ${check('isPublished', 'Visible in the store', a.isPublished !== false)}${check('isSuspended', 'Suspended (cannot download)', a.isSuspended)}${check('isSpecial', 'Featured on the home screen', a.isSpecial)}${check('devVerified', 'Verified developer', a.devVerified)}
+    <p id="progress"></p><button id="savebtn">Save</button><button type="button" class="ghost" id="cancel">Cancel</button></form>`;
+  $('cancel').onclick = () => show('apps');
+  $('edit').onsubmit = async e => {
+    e.preventDefault(); say(''); $('savebtn').disabled = true;
+    const progress = t => { $('progress').textContent = t; };
+    let uploaded = null;
+    try {
+      const val = k => $('f_' + k).value.trim(), lines = k => val(k).split('\n').map(x => x.trim()).filter(Boolean);
+      const data = Object.fromEntries(TEXT.map(([k]) => [k, val(k)]));
+      data.tags = val('tags').split(',').map(x => x.trim()).filter(Boolean);
+      data.description = val('description'); data.changelog = lines('changelog'); data.privacyData = lines('privacyData');
+      for (const k of ['isPublished','isSuspended','isSpecial','devVerified']) data[k] = $('f_' + k).checked;
+      if ($('logo').files[0]) logo = await image($('logo').files[0], 256, .85);
+      if ($('shots').files.length) shots = await Promise.all([...$('shots').files].slice(0, 6).map(f => image(f, 960, .7)));
+      data.logo = logo; data.screenshots = shots;
+      if (JSON.stringify(data).length > 900000) throw new Error('The pictures are too large. Use fewer screenshots.');
+      const file = $('apk').files[0];
+      if (file && a.id && a.fileKey && data.version === a.version) throw new Error('Change the version number so users see the Update button.');
+      if (!file && !a.fileKey && !data.downloadUrl) throw new Error('Choose an APK file or add an APK link.');
+      if (file) { progress('Checking the file…'); uploaded = await uploadApk(file, progress); Object.assign(data, {fileKey:uploaded.fileKey, fileSize:uploaded.size, downloadUrl:''}); }
+      else if (data.downloadUrl && a.fileKey) data.fileKey = '';
+      data.lastUpdated = file || !a.id ? new Date().toISOString() : a.lastUpdated || new Date().toISOString();
+      if (a.id) await F.updateDoc(F.doc(db, 'live_apps', a.id), data);
+      else await F.addDoc(F.collection(db, 'live_apps'), {...data, status:'approved', downloads:0, reviewCount:0});
+      uploaded = null;
+      if (a.fileKey && data.fileKey !== undefined && data.fileKey !== a.fileKey) await api('/file/delete', {key:a.fileKey}).catch(() => {});
+      await show('apps'); say('Saved. A new upload can take a minute before it downloads.');
+    } catch (x) {
+      if (uploaded) await api('/file/delete', {key:uploaded.fileKey}).catch(() => {});
+      $('savebtn').disabled = false; progress(''); problem(x);
+    }
+  };
+}
+const VIEWS = {
+  async apps() {
+    apps = await all(F.collection(db, 'live_apps'));
+    $('main').innerHTML = `<button id="new">Add app</button>${apps.map((a, i) => `<div class="card row"><div class="grow"><b>${esc(a.name)}</b><small>${esc(a.developer)} · v${esc(a.version)} · ${a.downloads || 0} downloads${a.isPublished === false ? ' · hidden' : ''}${a.isSuspended ? ' · suspended' : ''}</small></div><button class="ghost" data-edit="${i}">Edit / update</button><button class="danger" data-del="${i}">Delete</button></div>`).join('') || '<p>No apps yet.</p>'}`;
+    $('new').onclick = () => editor();
+    document.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => editor(apps[b.dataset.edit]));
+    document.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+      const a = apps[b.dataset.del];
+      if (!confirm(`Delete ${a.name} and its APK? This cannot be undone.`)) return;
+      try { if (a.fileKey) await api('/file/delete', {key:a.fileKey}); await F.deleteDoc(F.doc(db, 'live_apps', a.id)); show('apps'); } catch (e) { problem(e); }
+    });
+  },
+  async storage() {
+    const {accounts, mail} = await api('/accounts/list');
+    $('main').innerHTML = `<p>APKs go to the first storage with room. If it is full or fails, the next one is used.</p>${mail ? '' : '<p class="bad">Email is not set up yet on your server.</p>'}
+      ${accounts.map((a, i) => `<div class="card row"><div class="grow"><b>${i + 1}. ${esc(a.name || a.bucket)}</b><small>${esc(a.bucket)} · key ${esc(a.keyId)} · ${size(a.used)} of ${a.capGB} GB</small><meter max="${a.capGB * 1073741824}" value="${a.used}"></meter></div><button class="danger" data-id="${esc(a.id)}">Remove</button></div>`).join('')}
+      <form id="add" class="card"><h3>Add more storage</h3><label>Nickname<input id="s_name"></label><label>Key ID<input id="s_keyId" required autocomplete="off"></label><label>Application key<input id="s_appKey" type="password" required autocomplete="new-password"></label><label>Bucket name<input id="s_bucket" required></label><label>Fill limit in GB<input id="s_capGB" type="number" step="0.1" value="9.5"></label><button>Test and save</button></form>`;
+    $('add').onsubmit = async e => {
+      e.preventDefault(); say('Testing the key…');
+      try {
+        const d = await api('/accounts/save', Object.fromEntries(['name','keyId','appKey','bucket','capGB'].map(k => [k, $('s_' + k).value])));
+        await show('storage'); say(d.cors === 'set' ? 'Storage connected and CORS rule added.' : 'Saved, but add the CORS rule in Backblaze yourself (see SETUP). Reason: ' + d.cors, d.cors !== 'set');
+      } catch (x) { problem(x); }
+    };
+    document.querySelectorAll('[data-id]').forEach(b => b.onclick = async () => { if (!confirm('Remove this storage?')) return; try { await api('/accounts/delete', {id:b.dataset.id}); show('storage'); } catch (e) { problem(e); } });
+  },
+  async downloads() {
+    const [list, names] = await Promise.all([all(F.query(F.collection(db, 'downloads'), F.orderBy('timestamp', 'desc'), F.limit(100))), all(F.collection(db, 'live_apps'))]);
+    $('main').innerHTML = `<p>Last ${list.length} downloads</p>${list.map(d => `<div class="card"><b>${esc(names.find(a => a.id === d.appId)?.name || d.appId)}</b><small>${esc(d.email || 'Not signed in')} · ${esc(when(d.timestamp))}</small><small>${esc(d.device)}</small></div>`).join('')}`;
+  },
+  async messages() {
+    const threads = await all(F.query(F.collection(db, 'threads'), F.orderBy('updatedAt', 'desc'), F.limit(100)));
+    $('main').innerHTML = threads.map((t, i) => `<div class="card row"><div class="grow"><b>${t.unread ? '● ' : ''}${esc(t.name || t.email)}</b><small>${esc(t.email)} · ${esc(t.last)}</small></div><button data-open="${i}">Open</button></div>`).join('') || '<p>No messages yet.</p>';
+    document.querySelectorAll('[data-open]').forEach(b => b.onclick = () => chat(threads[b.dataset.open]));
+  },
+  async settings() {
+    $('main').innerHTML = `<form id="srv" class="card"><h3>Server address</h3><label>Cloudflare Worker URL<input id="url" type="url" value="${esc(server)}" placeholder="https://hgt-store-api.yourname.workers.dev" required></label><button>Save</button></form>
+      <form id="pw" class="card"><h3>Change password</h3><label>Current password<input id="cur1" type="password" required></label><label>New password (12 or more characters)<input id="np" type="password" minlength="12" required autocomplete="new-password"></label><button>Change password</button></form>
+      <form id="em" class="card"><h3>Change email</h3><label>Current password<input id="cur2" type="password" required></label><label>New email<input id="ne" type="email" required></label><button>Send confirmation link</button></form>
+      <p><small>Your admin UID: ${esc(auth.currentUser.uid)}</small></p>`;
+    const again = id => A.reauthenticateWithCredential(auth.currentUser, A.EmailAuthProvider.credential(auth.currentUser.email, $(id).value));
+    const run = (form, fn, done) => { $(form).onsubmit = async e => { e.preventDefault(); say(''); try { await fn(); $(form).reset(); say(done); } catch (x) { x.code === 'auth/invalid-credential' ? say('Current password is wrong.', true) : problem(x); } }; };
+    $('srv').onsubmit = async e => { e.preventDefault(); try { server = $('url').value.trim().replace(/\/+$/, ''); await F.setDoc(F.doc(db, 'settings', 'public'), {workerUrl:server}, {merge:true}); await api('/accounts/list'); say('Server connected.'); } catch (x) { problem(x); } };
+    run('pw', async () => { await again('cur1'); await A.updatePassword(auth.currentUser, $('np').value); }, 'Password changed.');
+    run('em', async () => { await again('cur2'); await A.verifyBeforeUpdateEmail(auth.currentUser, $('ne').value.trim()); }, 'Open the link sent to the new email to finish the change.');
+  }
+};
+function chat(t) {
+  $('main').innerHTML = `<div class="card"><b>${esc(t.name || t.email)}</b><small>${esc(t.email)}</small></div><div id="log"></div><form id="reply" class="card"><textarea id="text" rows="3" maxlength="2000" required placeholder="Your reply"></textarea><button>Send reply</button></form>`;
+  const ref = F.doc(db, 'threads', t.id), msgs = F.collection(db, 'threads', t.id, 'messages');
+  F.updateDoc(ref, {unread:false}).catch(() => {});
+  stopChat = F.onSnapshot(F.query(msgs, F.orderBy('at')), s => { const out = []; s.forEach(d => { const m = d.data(); out.push(`<div class="bubble ${m.from === 'admin' ? 'mine' : ''}">${esc(m.text)}</div>`); }); if ($('log')) $('log').innerHTML = out.join(''); }, problem);
+  $('reply').onsubmit = async e => {
+    e.preventDefault(); const text = $('text').value.trim(); if (!text) return;
+    try {
+      await F.addDoc(msgs, {from:'admin', text, at:new Date()});
+      await F.updateDoc(ref, {last:text.slice(0, 80), updatedAt:new Date(), unread:false});
+      $('text').value = '';
+      const sent = server ? (await api('/notify', {to:t.email, text}).catch(() => ({}))).sent : false;
+      say(sent ? 'Sent in the app and by email.' : 'Sent in the app. Email was not sent.', !sent);
+    } catch (x) { problem(x); }
+  };
+}
+</script>
+</body></html>

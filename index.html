@@ -199,7 +199,7 @@ const CONFIG = {
 /* ===== helpers ===== */
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const safeUrl = u => { if (!u) return ''; try { const x = new URL(u, location.href); return ['http:','https:'].includes(x.protocol) ? x.href : ''; } catch { return ''; } };
+const safeUrl = u => { if (!u) return ''; if (/^data:image\/(jpeg|png|webp);base64,/.test(u)) return u; try { const x = new URL(u, location.href); return ['http:','https:'].includes(x.protocol) ? x.href : ''; } catch { return ''; } };
 const slug = s => String(s || '').trim().toLowerCase().replace(/\s+/g, '-');
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
@@ -232,7 +232,7 @@ const icon = (n, c = '') => `<svg class="i ${c}" viewBox="0 0 24 24" aria-hidden
 const stars = n => `<span class="stars">${[1,2,3,4,5].map(i => icon('star', i <= Math.round(n || 0) ? '' : 'off')).join('')}</span>`;
 
 /* ===== state ===== */
-let FB = null, apps = [], user = null, tab = 0, chip = 'all', unsubscribed = false;
+let SERVER = '', FB = null, apps = [], user = null, tab = 0, chip = 'all', unsubscribed = false;
 const jobs = {};
 const byId = id => apps.find(a => a.id === id);
 const live = () => apps.filter(a => !a.isSuspended);
@@ -355,6 +355,7 @@ function route() {
   if (p.get('dev')) return showDev(p.get('dev'), p.get('contact'));
   if (page === 'auth') return showAuth(p.get('mode') || 'login');
   if (page === 'permissions') return showPermissions();
+  if (page === 'contact') return showContact();
   if (page === 'category') { const c = p.get('c') || ''; return openPage(c.charAt(0).toUpperCase() + c.slice(1), live().filter(x => catKey(x) === c).map(row).join('') || empty('apps', 'Nothing here yet')); }
   closePage(); renderHome();
 }
@@ -454,12 +455,13 @@ function paint(a) {
     big.insertAdjacentHTML('beforeend', `<i class="tick">${icon('check')}</i>`);
     st.textContent = 'Installed';
     acts.innerHTML = inst !== version(a) ? `<button class="btn line" data-act="forget">Remove mark</button><button class="btn" data-act="install">Update</button>` : `<button class="btn line" data-act="forget">Remove mark</button><button class="btn line" data-act="install">Download again</button>`;
-  } else if (dl) { st.textContent = 'Downloaded. Open the file to install.'; acts.innerHTML = `<button class="btn line" data-act="install">Download again</button><button class="btn" data-act="mark">I installed it</button>`; }
+  } else if (dl && dl !== version(a)) { st.textContent = 'A new version is available.'; acts.innerHTML = `<button class="btn wide" data-act="install">Update</button>`; }
+  else if (dl) { st.textContent = 'Downloaded. Open the file to install.'; acts.innerHTML = `<button class="btn line" data-act="install">Download again</button><button class="btn" data-act="mark">I installed it</button>`; }
   else acts.innerHTML = `<button class="btn wide" data-act="install">Install</button>`;
 }
 function startInstall(a) {
   if (!navigator.onLine) return toast('You are offline');
-  if (!safeUrl(a.downloadUrl)) return toast('This app has no download file yet');
+  if (!a.fileKey && !safeUrl(a.downloadUrl)) return toast('This app has no download file yet');
   if (a.isAdult || /^18/.test(a.ageRating || '')) {
     const wait = load('age_cooldown_' + a.id, 0) - Date.now();
     if (wait > 0) return toast(`Try again in ${Math.ceil(wait / 1000)} seconds`);
@@ -469,10 +471,18 @@ function startInstall(a) {
 }
 function anchor(href, name) { const l = document.createElement('a'); l.href = href; if (name) l.download = name; l.rel = 'noopener'; document.body.append(l); l.click(); l.remove(); }
 async function download(a) {
-  const url = safeUrl(a.downloadUrl), ctrl = new AbortController();
+  let url = safeUrl(a.downloadUrl); const ctrl = new AbortController();
   const name = (String(a.name).replace(/[^\w.-]+/g, '-') || 'app') + '-' + version(a).replace(/[^\w.-]+/g, '') + '.apk';
   const j = jobs[a.id] = {status:'pending', received:0, total:a.fileSize || 0, ctrl};
   paint(a);
+  if (a.fileKey) {
+    try {
+      const d = await (await fetch(SERVER + '/download?key=' + encodeURIComponent(a.fileKey))).json();
+      url = safeUrl(d.url);
+    } catch { url = ''; }
+    if (jobs[a.id] !== j) return;
+    if (!url) return fail(a.id);
+  }
   // Can this file host share progress with a website (CORS)?
   let readable = false;
   try {
@@ -516,7 +526,7 @@ function finish(id) {
   logEvent(a, 'success');
   if (FB) {
     FB.updateDoc(FB.doc(FB.db, 'live_apps', id), {downloads:FB.increment(1)}).catch(() => {});
-    FB.addDoc(FB.collection(FB.db, 'downloads'), {appId:id, timestamp:new Date(), device:navigator.userAgent.slice(0, 80)}).catch(() => {});
+    FB.addDoc(FB.collection(FB.db, 'downloads'), {appId:id, timestamp:new Date(), device:navigator.userAgent.slice(0, 80), userId:user?.uid || '', email:user?.email || ''}).catch(() => {});
   }
   paint(a);
   dialog(`<h3>${esc(a.name)} is downloaded</h3><p class="body">1. Open the file from your browser's notification or Downloads folder.\n2. Tap Install on the Android screen. Allow your browser to install apps if asked, and only for files you trust.\n3. Come back and tap "I installed it".</p><div class="end"><button class="btn line" data-act="close">Later</button><button class="btn" data-act="mark" data-v="${esc(id)}">I installed it</button></div>`);
@@ -644,6 +654,31 @@ function showAuth(mode) {
 }
 const authError = x => ({'auth/email-already-in-use':'That email already has an account.', 'auth/invalid-credential':'Email or password is incorrect.', 'auth/weak-password':'Choose a stronger password.', 'auth/too-many-requests':'Too many attempts. Try again later.', 'auth/popup-closed-by-user':'Google sign-in was closed.', 'auth/unauthorized-domain':'This domain is not authorised in Firebase yet.', 'auth/operation-not-allowed':'This sign-in method is turned off in Firebase.'}[x.code] || 'Something went wrong. Try again.');
 
+/* ===== messages to the store team ===== */
+let stopThread = null;
+function showContact() {
+  stopThread?.(); stopThread = null;
+  if (!user || !FB) return openPage('Publish your app', `<div class="empty">${icon('mail')}<h3>Sign in to message the store team</h3><p>Tell us about your app and we will reply here and by email.</p><br><button class="btn" data-act="nav" data-v="?page=auth">Sign in</button></div>`);
+  openPage('Publish your app', `<p class="pad sub">Send your app name, what it does and a phone number. We reply here and by email.</p><div class="msgs" id="thread"></div><form class="send" id="sendForm"><input id="text" placeholder="Write a message" maxlength="2000" autocomplete="off"><button class="btn" aria-label="Send">${icon('send')}</button></form>`);
+  const ref = FB.doc(FB.db, 'threads', user.uid), msgs = FB.collection(FB.db, 'threads', user.uid, 'messages');
+  stopThread = FB.onSnapshot(FB.query(msgs, FB.orderBy('at')), snap => {
+    const box = $('thread'); if (!box) return;
+    const list = []; snap.forEach(d => list.push(d.data()));
+    box.innerHTML = list.map(m => `<div class="${m.from === 'user' ? 'me' : ''}">${esc(m.text)}</div>`).join('');
+    box.lastElementChild?.scrollIntoView();
+  }, () => toast('Messages could not be loaded'));
+  $('sendForm').onsubmit = async e => {
+    e.preventDefault();
+    const text = $('text').value.trim(); if (!text) return;
+    $('text').value = '';
+    try {
+      await FB.setDoc(ref, {email:user.email, name:user.displayName || '', last:text.slice(0, 80), updatedAt:new Date(), unread:true}, {merge:true});
+      await FB.addDoc(msgs, {from:'user', text, at:new Date()});
+      if (SERVER) fetch(SERVER + '/notify', {method:'POST', headers:{Authorization:'Bearer ' + await user.getIdToken(), 'Content-Type':'application/json'}, body:JSON.stringify({text})}).catch(() => {});
+    } catch { $('text').value = text; toast('Message was not sent'); }
+  };
+}
+
 /* ===== drawer and permissions ===== */
 let installPrompt = null;
 function drawer(open) {
@@ -655,7 +690,7 @@ function drawer(open) {
       <h4>Library</h4>${item('apps', 'Home', 'data-act="tab" data-v="0"')}${item('download', 'Installed and downloads', 'data-act="tab" data-v="3"')}${item('heart', 'Favourites', 'data-act="tab" data-v="3"')}
       ${cats.length ? `<h4>Categories</h4><div class="grid">${cats.map(c => `<button data-act="nav" data-v="?page=category&c=${encodeURIComponent(c)}">${icon(/game/.test(c) ? 'games' : 'apps')}${esc(c)}</button>`).join('')}</div>` : ''}
       <h4>Utilities</h4>${item('shield', 'Permissions', 'data-act="nav" data-v="?page=permissions"')}${item('bell', 'Get notifications', 'data-act="perm" data-v="notifications"')}${installPrompt ? item('plus', 'Add store to home screen', 'data-act="pwa"') : ''}${item(user ? 'logout' : 'user', user ? 'Sign out' : 'Sign in', user ? 'data-act="logout"' : 'data-act="nav" data-v="?page=auth"')}
-      <h4>About</h4>${out('doc', 'Privacy policy', CONFIG.PRIVACY)}${out('info', 'About us', CONFIG.ABOUT)}${out('mail', 'Publish your app', 'mailto:' + CONFIG.SUPPORT)}
+      <h4>About</h4>${out('doc', 'Privacy policy', CONFIG.PRIVACY)}${out('info', 'About us', CONFIG.ABOUT)}${item('mail', 'Publish your app', 'data-act="nav" data-v="?page=contact"')}
       <p class="sub" style="padding:18px 20px">© ${new Date().getFullYear()} Henry Global Tech Industry</p>`;
   }
   $('drawer').classList.toggle('on', open); $('scrim').classList.toggle('on', open);
@@ -754,7 +789,7 @@ async function connect() {
   const [core, fs, au] = await Promise.all([import(base + 'app.js'), import(base + 'firestore.js'), import(base + 'auth.js')]);
   const app = core.initializeApp(CONFIG.FIREBASE);
   FB = {...fs, ...au, db:fs.getFirestore(app), auth:au.getAuth(app)};
-  FB.onAuthStateChanged(FB.auth, u => { user = u; renderYou(); const a = byId(current); if (a && $('reviews')) loadReviews(a); });
+  FB.onAuthStateChanged(FB.auth, u => { user = u; renderYou(); if (new URLSearchParams(location.search).get('page') === 'contact') showContact(); const a = byId(current); if (a && $('reviews')) loadReviews(a); });
 }
 const visible = d => d.isPublished !== false && (d.status === 'approved' || d.status === undefined);
 async function start() {
@@ -771,6 +806,7 @@ async function start() {
   if ('serviceWorker' in navigator) { navigator.serviceWorker.register('sw.js').catch(() => {}); navigator.serviceWorker.addEventListener('message', onWorkerMessage); navigator.serviceWorker.startMessages?.(); }
   try {
     await connect();
+    try { SERVER = (await FB.getDoc(FB.doc(FB.db, 'settings', 'public'))).data()?.workerUrl || ''; } catch {}
     const snap = await FB.getDocs(FB.collection(FB.db, 'live_apps'));
     snap.forEach(d => { const v = d.data(); if (visible(v)) apps.push({...v, id:d.id}); });
   } catch (e) {
