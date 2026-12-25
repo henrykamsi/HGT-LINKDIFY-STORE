@@ -60,8 +60,14 @@ h1,h2,h3,p{margin:0}
 .chip.on{background:var(--tint);border-color:var(--tint)}
 .hscroll{display:flex;gap:14px;overflow-x:auto;padding:0 20px;scrollbar-width:none}
 .hscroll::-webkit-scrollbar,.chips::-webkit-scrollbar{display:none}
-.hero{flex:0 0 82%;height:170px;border-radius:18px;position:relative;overflow:hidden;background:var(--surface);text-align:left}
-.hero>img{width:100%;height:100%;object-fit:cover}
+.hero{flex:0 0 82%;height:230px;border-radius:18px;position:relative;overflow:hidden;background:var(--surface);text-align:left}
+.hero>img,.hero>video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;opacity:0;transition:opacity .4s}
+.hero>.on{opacity:1}
+.car{scroll-snap-type:x mandatory;scroll-padding:0 20px}.car>.hero{scroll-snap-align:start;cursor:pointer}
+.dots{display:flex;justify-content:center;gap:6px;margin-top:10px}.dots i{width:7px;height:7px;border-radius:4px;background:var(--line);transition:width .3s}.dots i.on{width:18px;background:var(--blue)}
+.panel{border:1px solid var(--line);background:var(--surface);border-radius:16px;padding:14px 16px}
+.safe{display:flex;gap:10px;align-items:flex-start;padding:6px 0}.safe svg{flex:0 0 22px}
+.shots video{height:240px;border-radius:14px;background:#000;flex:0 0 auto;max-width:85%}
 .hero div{position:absolute;inset:auto 0 0;padding:28px 14px 10px;background:linear-gradient(transparent,#000c);color:#fff;font-weight:600}
 .logo{border-radius:50%;object-fit:cover;background:var(--surface);width:58px;height:58px;display:grid;place-items:center;font-weight:700;color:var(--blue);font-size:22px;overflow:hidden;flex:none}
 .logo img{width:100%;height:100%;object-fit:cover}
@@ -267,6 +273,56 @@ async function copy(text) {
 }
 
 /* ===== home tabs ===== */
+const tick = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="var(--green)"/><path d="M6.5 12.5l3.5 3.5 7.5-8" fill="none" stroke="var(--bg)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const slidesOf = a => { const s = (a.screenshots || []).map(safeUrl).filter(Boolean).slice(0, 6); return s.length ? s : [safeUrl(a.logo)].filter(Boolean); };
+const urls = {};
+function fileUrl(key) {
+  if (!urls[key] || Date.now() - urls[key].at > 1800000) urls[key] = {at:Date.now(), p:fetch(CONFIG.API + '/api/store/download?key=' + encodeURIComponent(key)).then(r => r.json()).then(d => safeUrl(d.url)).catch(() => { delete urls[key]; return ''; })};
+  return urls[key].p;
+}
+
+/* featured carousel: video first, then each picture for 5 seconds, then the next app */
+let slide = {card:null, n:0, secs:0, stall:0, last:0};
+function showSlide(card, n) {
+  const items = card.querySelectorAll('video,img');
+  items.forEach((el, i) => el.classList.toggle('on', i === n));
+  Object.assign(slide, {card, n, secs:0, stall:0, last:0});
+  const v = items[n];
+  if (v?.tagName !== 'VIDEO') return;
+  fileUrl(v.dataset.key).then(u => {
+    if (slide.card !== card || slide.n !== n) return;
+    if (!u) return nextSlide();
+    if (v.src !== u) v.src = u; else v.currentTime = 0;
+    v.muted = true; v.play().catch(() => {});
+  });
+}
+function nextSlide() {
+  const {card, n} = slide;
+  card.querySelector('video')?.pause();
+  if (n + 1 < card.querySelectorAll('video,img').length) return showSlide(card, n + 1);
+  const car = card.parentElement, cards = [...car.children], next = cards[(cards.indexOf(card) + 1) % cards.length];
+  if (next === card) return showSlide(card, 0);
+  car.scrollTo({left:next.offsetLeft - cards[0].offsetLeft, behavior:'smooth'});
+  showSlide(next, 0);
+  slide.wait = Date.now() + 1200;
+}
+function carousel() {
+  const car = !document.hidden && $('page').classList.contains('hide') && !$('layer').innerHTML && $('tab' + tab).querySelector('.car');
+  if (!car) { slide.card?.querySelector('video')?.pause(); slide.card = null; return; }
+  if (Date.now() < (slide.wait || 0)) return;
+  const cards = [...car.children];
+  const at = car.scrollLeft + car.clientWidth / 2;
+  let i = cards.findIndex(c => c.offsetLeft - cards[0].offsetLeft + c.offsetWidth > at - 20);
+  if (i < 0 || car.scrollLeft + car.clientWidth >= car.scrollWidth - 4) i = cards.length - 1;
+  car.parentElement.querySelectorAll('.dots i').forEach((d, n) => d.classList.toggle('on', n === i));
+  if (slide.card !== cards[i]) { slide.card?.querySelector('video')?.pause(); return showSlide(cards[i], 0); }
+  const el = cards[i].querySelectorAll('video,img')[slide.n];
+  if (el?.tagName === 'VIDEO') {
+    slide.stall = el.currentTime === slide.last ? slide.stall + .5 : 0; slide.last = el.currentTime;
+    if (el.ended || el.error || slide.stall >= 15) nextSlide();
+  } else if ((slide.secs += .5) >= 5) nextSlide();
+}
+setInterval(carousel, 500);
 const isGame = a => [a.category, a.collection, ...(a.tags || [])].some(v => /game/i.test(v || ''));
 const catKey = a => String(a.category || '').trim().toLowerCase();
 const categories = () => [...new Set(live().map(catKey).filter(Boolean))].sort();
@@ -276,7 +332,7 @@ function feed(list, emptyName) {
   const popular = [...list].sort((a, b) => (b.downloads || 0) - (a.downloads || 0));
   const groups = {};
   list.forEach(a => { const k = (a.collection || '').trim(); if (k) (groups[k] ||= []).push(a); });
-  return (hero.length ? `<div class="sec"><div class="hscroll">${hero.map(a => `<button class="hero" data-act="app" data-v="${esc(a.id)}">${safeUrl(a.screenshots?.[0] || a.logo) ? `<img src="${esc(safeUrl(a.screenshots?.[0] || a.logo))}" alt="">` : ''}<div>${esc(a.name)}</div></button>`).join('')}</div></div>` : '')
+  return (hero.length ? `<div class="sec"><div class="hscroll car">${hero.map(a => `<div class="hero" role="button" tabindex="0" data-act="app" data-v="${esc(a.id)}">${a.videoKey ? `<video muted playsinline preload="none" data-key="${esc(a.videoKey)}"></video>` : ''}${slidesOf(a).map(u => `<img src="${esc(u)}" alt="" loading="lazy">`).join('')}<div>${esc(a.name)}</div></div>`).join('')}</div><p class="dots">${hero.length > 1 ? hero.map(() => '<i></i>').join('') : ''}</p></div>` : '')
     + shelf('Popular', popular) + Object.entries(groups).map(([k, v]) => shelf(k, v)).join('') + listSec('All ' + emptyName, list);
 }
 function renderHome() {
@@ -300,7 +356,7 @@ function setTab(i) {
 }
 function swipe() {
   let x, y, skip;
-  $('pager').addEventListener('touchstart', e => { x = e.touches[0].clientX; y = e.touches[0].clientY; skip = !!e.target.closest('.hscroll,.chips,input'); }, {passive:true});
+  $('pager').addEventListener('touchstart', e => { x = e.touches[0].clientX; y = e.touches[0].clientY; skip = !!e.target.closest('.hscroll,.chips,input,.car'); }, {passive:true});
   $('pager').addEventListener('touchend', e => { const dx = e.changedTouches[0].clientX - x, dy = e.changedTouches[0].clientY - y; if (!skip && Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.6) setTab(tab + (dx < 0 ? 1 : -1)); }, {passive:true});
 }
 
@@ -409,11 +465,11 @@ function showApp(a) {
     <button data-act="copy">${icon('link')}Copy link</button>
   </div>
   ${verified(a) ? `<div class="note" style="color:var(--green);border:1px solid var(--green)">${icon('shield')}<span style="color:var(--green)">Verified developer listing on ${CONFIG.STORE}.</span></div>` : `<div class="note">${icon('info')}<span>This developer is not verified. Install only if you trust them.</span></div>`}
-  ${video || shots.length ? `<div class="sec"><div class="hscroll shots">${video ? `<iframe src="${video}" allow="autoplay; encrypted-media; fullscreen" allowfullscreen title="Preview video"></iframe>` : ''}${shots.map((s, i) => `<img src="${esc(s)}" alt="Screenshot ${i + 1}" data-act="shot" data-v="${i}">`).join('')}</div></div>` : ''}
+  ${a.videoKey || video || shots.length ? `<div class="sec"><div class="hscroll shots">${a.videoKey ? '<video id="appVideo" controls playsinline preload="metadata"></video>' : ''}${video ? `<iframe src="${video}" allow="autoplay; encrypted-media; fullscreen" allowfullscreen title="Preview video"></iframe>` : ''}${shots.map((s, i) => `<img src="${esc(s)}" alt="Screenshot ${i + 1}" data-act="shot" data-v="${i}">`).join('')}</div></div>` : ''}
   <div class="sec pad"><h3 style="margin-bottom:8px">About this app</h3><p class="body clamp" id="about">${esc(a.description || 'No description yet.')}</p><button class="link" data-act="more">Read more</button>
     <div class="chips" style="padding:6px 0">${[...new Map([a.category, ...(a.tags || [])].filter(Boolean).map(t => [String(t).toLowerCase(), t])).values()].map(t => `<button class="chip" data-act="tag" data-v="${esc(t)}">${esc(t)}</button>`).join('')}</div></div>
-  <div class="sec pad"><h3 style="margin-bottom:8px">What's new</h3><p class="sub" style="margin-bottom:6px">${esc([toDate(a.lastUpdated) && 'Updated ' + toDate(a.lastUpdated), 'Version ' + version(a)].filter(Boolean).join(' · '))}</p><p class="body">${changes.length ? changes.map(c => '• ' + esc(c)).join('\n') : 'No release notes for this version.'}</p></div>
-  <div class="sec pad"><h3 style="margin-bottom:8px">Data safety</h3>${a.privacyData?.length ? a.privacyData.map(x => `<p class="sub" style="padding:4px 0">${icon('check','sm')}${esc(x)}</p>`).join('') : '<p class="body">The developer has not listed any data information.</p>'}</div>
+  <div class="sec pad"><h3 style="margin-bottom:8px">What's new</h3><p class="sub" style="margin-bottom:6px">${esc([toDate(a.lastUpdated) && 'Updated ' + toDate(a.lastUpdated), 'Version ' + version(a)].filter(Boolean).join(' · '))}</p><div class="panel"><p class="body">${changes.length ? changes.map(c => '• ' + esc(c)).join('\n') : 'No release notes for this version.'}</p></div></div>
+  <div class="sec pad"><h3 style="margin-bottom:8px">Data safety</h3><div class="panel">${a.privacyData?.length ? a.privacyData.map(x => `<p class="safe">${tick}<span>${esc(x)}</span></p>`).join('') : '<p class="body">The developer has not listed any data information.</p>'}</div></div>
   <div class="sec pad"><h3 style="margin-bottom:8px">App information</h3>${kv('Version', version(a))}${kv('Updated', toDate(a.lastUpdated))}${kv('Download size', size(a.fileSize))}${kv('Package', a.packageName)}${kv('Linkdify ID', a.linkdifyId)}</div>
   <div class="sec" id="reviews"><h3>Ratings and reviews</h3><div class="spinner"></div></div>
   <div class="sec"><h3>Developer contact</h3>${contactBox(a)}</div>
@@ -421,6 +477,7 @@ function showApp(a) {
   ${listSec('More by ' + (a.developer || 'this developer'), a.developer ? live().filter(x => x.id !== a.id && x.developer === a.developer).slice(0, 4) : [])}
   `, `<button class="ib" data-act="tab" data-v="2" aria-label="Search">${icon('search')}</button>`);
   paint(a);
+  if (a.videoKey) fileUrl(a.videoKey).then(u => { if (current === a.id && $('appVideo')) $('appVideo').src = u; });
   loadReviews(a);
   post('/api/user-activity', {userId:userId(), action:'viewed', appId:a.id}).catch(() => {});
 }
@@ -431,7 +488,7 @@ function contactBox(a) {
   if (safeUrl(a.devWebsite)) out += line('globe', 'Website', a.devWebsite, safeUrl(a.devWebsite));
   if (a.devPhone) out += line('phone', 'Phone', a.devPhone, 'tel:' + a.devPhone);
   Object.entries(a.devSocial || {}).forEach(([k, v]) => { if (safeUrl(v)) out += line('link', esc(k), v, safeUrl(v)); });
-  return out ? `<div class="box">${out}</div>` : '<p class="pad sub">No contact details provided.</p>';
+  return out ? `<div class="panel">${out}</div>` : '<p class="pad sub">No contact details provided.</p>';
 }
 
 /* ===== install / download ===== */
@@ -714,7 +771,7 @@ async function permState(k) {
 }
 async function showPermissions() {
   const states = await Promise.all(PERMS.map(p => permState(p[0])));
-  openPage('Permissions', `<p class="pad sub" style="margin-bottom:12px">You choose what this website can use. To turn one off, open your browser's site settings.</p><div class="box">${PERMS.map(([k, ic, n, d], i) => `<button class="row" data-act="perm" data-v="${k}">${icon(ic)}<span class="t"><b>${n}</b><span class="sub">${d}</span></span><span style="color:var(--${states[i] === 'granted' ? 'green' : states[i] === 'denied' ? 'red' : 'blue'})">${states[i] === 'granted' ? 'Allowed' : states[i] === 'denied' ? 'Blocked' : 'Allow'}</span></button>`).join('')}</div>`);
+  openPage('Permissions', `<p class="pad sub" style="margin-bottom:12px">You choose what this website can use. To turn one off, open your browser's site settings.</p><div class="panel">${PERMS.map(([k, ic, n, d], i) => `<button class="row" data-act="perm" data-v="${k}">${icon(ic)}<span class="t"><b>${n}</b><span class="sub">${d}</span></span><span style="color:var(--${states[i] === 'granted' ? 'green' : states[i] === 'denied' ? 'red' : 'blue'})">${states[i] === 'granted' ? 'Allowed' : states[i] === 'denied' ? 'Blocked' : 'Allow'}</span></button>`).join('')}</div>`);
 }
 async function askPerm(k) {
   try {
