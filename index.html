@@ -232,7 +232,7 @@ const icon = (n, c = '') => `<svg class="i ${c}" viewBox="0 0 24 24" aria-hidden
 const stars = n => `<span class="stars">${[1,2,3,4,5].map(i => icon('star', i <= Math.round(n || 0) ? '' : 'off')).join('')}</span>`;
 
 /* ===== state ===== */
-let SERVER = '', FB = null, apps = [], user = null, tab = 0, chip = 'all', unsubscribed = false;
+let FB = null, apps = [], user = null, tab = 0, chip = 'all', unsubscribed = false;
 const jobs = {};
 const byId = id => apps.find(a => a.id === id);
 const live = () => apps.filter(a => !a.isSuspended);
@@ -477,7 +477,7 @@ async function download(a) {
   paint(a);
   if (a.fileKey) {
     try {
-      const d = await (await fetch(SERVER + '/download?key=' + encodeURIComponent(a.fileKey))).json();
+      const d = await (await fetch(CONFIG.API + '/api/store/download?key=' + encodeURIComponent(a.fileKey))).json();
       url = safeUrl(d.url);
     } catch { url = ''; }
     if (jobs[a.id] !== j) return;
@@ -655,27 +655,35 @@ function showAuth(mode) {
 const authError = x => ({'auth/email-already-in-use':'That email already has an account.', 'auth/invalid-credential':'Email or password is incorrect.', 'auth/weak-password':'Choose a stronger password.', 'auth/too-many-requests':'Too many attempts. Try again later.', 'auth/popup-closed-by-user':'Google sign-in was closed.', 'auth/unauthorized-domain':'This domain is not authorised in Firebase yet.', 'auth/operation-not-allowed':'This sign-in method is turned off in Firebase.'}[x.code] || 'Something went wrong. Try again.');
 
 /* ===== messages to the store team ===== */
-let stopThread = null;
+let threadTimer = null;
+async function storeApi(path, body = {}) {
+  const r = await fetch(CONFIG.API + '/api/store' + path, {method:'POST', headers:{Authorization:'Bearer ' + await user.getIdToken(), 'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error);
+  return d;
+}
 function showContact() {
-  stopThread?.(); stopThread = null;
-  if (!user || !FB) return openPage('Publish your app', `<div class="empty">${icon('mail')}<h3>Sign in to message the store team</h3><p>Tell us about your app and we will reply here and by email.</p><br><button class="btn" data-act="nav" data-v="?page=auth">Sign in</button></div>`);
-  openPage('Publish your app', `<p class="pad sub">Send your app name, what it does and a phone number. We reply here and by email.</p><div class="msgs" id="thread"></div><form class="send" id="sendForm"><input id="text" placeholder="Write a message" maxlength="2000" autocomplete="off"><button class="btn" aria-label="Send">${icon('send')}</button></form>`);
-  const ref = FB.doc(FB.db, 'threads', user.uid), msgs = FB.collection(FB.db, 'threads', user.uid, 'messages');
-  stopThread = FB.onSnapshot(FB.query(msgs, FB.orderBy('at')), snap => {
-    const box = $('thread'); if (!box) return;
-    const list = []; snap.forEach(d => list.push(d.data()));
-    box.innerHTML = list.map(m => `<div class="${m.from === 'user' ? 'me' : ''}">${esc(m.text)}</div>`).join('');
-    box.lastElementChild?.scrollIntoView();
-  }, () => toast('Messages could not be loaded'));
+  clearTimeout(threadTimer);
+  if (!user) return openPage('Publish your app', `<div class="empty">${icon('mail')}<h3>Sign in to message the store team</h3><p>Tell us about your app and we will reply here.</p><br><button class="btn" data-act="nav" data-v="?page=auth">Sign in</button></div>`);
+  openPage('Publish your app', `<p class="pad sub">Send your app name, what it does and a phone number. We reply here.</p><div class="msgs" id="thread"><div class="spinner"></div></div><form class="send" id="sendForm"><input id="text" placeholder="Write a message" maxlength="2000" autocomplete="off"><button class="btn" aria-label="Send">${icon('send')}</button></form>`);
+  let seen = -1;
+  const refresh = async () => {
+    clearTimeout(threadTimer);
+    if (!$('thread')) return;
+    try {
+      const {list} = await storeApi('/messages');
+      if (!$('thread')) return;
+      if (list.length !== seen) { seen = list.length; $('thread').innerHTML = list.map(m => `<div class="${m.from === 'user' ? 'me' : ''}">${esc(m.text)}</div>`).join(''); $('thread').lastElementChild?.scrollIntoView(); }
+    } catch {}
+    threadTimer = setTimeout(refresh, 8000);
+  };
+  refresh();
   $('sendForm').onsubmit = async e => {
     e.preventDefault();
     const text = $('text').value.trim(); if (!text) return;
     $('text').value = '';
-    try {
-      await FB.setDoc(ref, {email:user.email, name:user.displayName || '', last:text.slice(0, 80), updatedAt:new Date(), unread:true}, {merge:true});
-      await FB.addDoc(msgs, {from:'user', text, at:new Date()});
-      if (SERVER) fetch(SERVER + '/notify', {method:'POST', headers:{Authorization:'Bearer ' + await user.getIdToken(), 'Content-Type':'application/json'}, body:JSON.stringify({text})}).catch(() => {});
-    } catch { $('text').value = text; toast('Message was not sent'); }
+    try { await storeApi('/messages/send', {text}); seen = -1; refresh(); }
+    catch { $('text').value = text; toast('Message was not sent. Try again.'); }
   };
 }
 
@@ -806,7 +814,6 @@ async function start() {
   if ('serviceWorker' in navigator) { navigator.serviceWorker.register('sw.js').catch(() => {}); navigator.serviceWorker.addEventListener('message', onWorkerMessage); navigator.serviceWorker.startMessages?.(); }
   try {
     await connect();
-    try { SERVER = (await FB.getDoc(FB.doc(FB.db, 'settings', 'public'))).data()?.workerUrl || ''; } catch {}
     const snap = await FB.getDocs(FB.collection(FB.db, 'live_apps'));
     snap.forEach(d => { const v = d.data(); if (visible(v)) apps.push({...v, id:d.id}); });
   } catch (e) {

@@ -16,42 +16,53 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const size = b => !(b > 0) ? '0 MB' : b < 1073741824 ? (b / 1048576).toFixed(1) + ' MB' : (b / 1073741824).toFixed(2) + ' GB';
 const when = v => v?.seconds ? new Date(v.seconds * 1000).toLocaleString() : '';
 const base = 'https://www.gstatic.com/firebasejs/10.8.0/firebase-';
-const [core, F, A] = await Promise.all([import(base + 'app.js'), import(base + 'firestore.js'), import(base + 'auth.js')]);
+const [core, A] = await Promise.all([import(base + 'app.js'), import(base + 'auth.js')]);
 const app = core.initializeApp({apiKey:'AIzaSyBFtAVBpkzjVkkI_Xnu9wfALxDwuG3LXAM', authDomain:'hgt-linkdify.firebaseapp.com', projectId:'hgt-linkdify', appId:'1:990084898335:web:ad1117316a12ca98363f2a'});
-const db = F.getFirestore(app), auth = A.getAuth(app);
-let server = '', apps = [], tab = 'apps', stopChat = null;
+const auth = A.getAuth(app);
+const server = 'https://linkdify-server.onrender.com/api/store';
+let apps = [], chatTimer = null;
 
 const say = (t, bad) => { const m = $('msg'); m.textContent = t; m.className = bad ? 'bad' : ''; m.hidden = !t; };
-const problem = e => say(e.code === 'permission-denied' ? 'Firebase blocked this. Publish the rules with your admin UID.' : e.message || 'Something went wrong', true);
+const problem = e => say(e.message === 'Failed to fetch' ? 'The server did not answer. Wait one minute and try again.' : e.message || 'Something went wrong', true);
 async function api(path, body = {}) {
-  if (!server) throw new Error('Add your server address in Settings first');
   const r = await fetch(server + path, {method:'POST', headers:{Authorization:'Bearer ' + await auth.currentUser.getIdToken(), 'Content-Type':'application/json'}, body:JSON.stringify(body)});
   const d = await r.json();
   if (!r.ok) throw new Error(d.error || 'Server error ' + r.status);
   return d;
 }
-const all = async q => { const out = []; (await F.getDocs(q)).forEach(d => out.push({...d.data(), id:d.id})); return out; };
 
 /* sign in */
 function loginView() {
-  $('root').innerHTML = `<form id="login" class="card narrow"><h2>Store dashboard</h2><label>Email<input id="email" type="email" autocomplete="username" required></label><label>Password<input id="pass" type="password" autocomplete="current-password" required></label><button>Sign in</button><button type="button" class="ghost" id="forgot">Forgot password</button></form>`;
+  $('root').innerHTML = `<form id="login" class="card narrow"><h2>Store dashboard</h2><label>Email<input id="email" type="email" autocomplete="username" required></label><label>Password<input id="pass" type="password" autocomplete="current-password" required></label><button>Sign in</button><button type="button" class="ghost" id="forgot">Forgot password</button><button type="button" class="ghost" id="create">First time: create admin account</button></form>`;
   $('login').onsubmit = async e => { e.preventDefault(); say(''); try { await A.signInWithEmailAndPassword(auth, $('email').value.trim(), $('pass').value); } catch { say('Email or password is incorrect.', true); } };
+  $('create').onclick = async () => {
+    if (!$('email').value || $('pass').value.length < 12) return say('Type your email and a new password of 12 or more characters, then tap again.', true);
+    try { const c = await A.createUserWithEmailAndPassword(auth, $('email').value.trim(), $('pass').value); await A.sendEmailVerification(c.user); }
+    catch (e) { say(e.code === 'auth/email-already-in-use' ? 'This email already has an account. Sign in, or use Forgot password.' : 'Could not create the account.', true); }
+  };
   $('forgot').onclick = async () => { if (!$('email').value) return say('Type your email first.', true); await A.sendPasswordResetEmail(auth, $('email').value.trim()).catch(() => {}); say('If that account exists, a reset link was sent.'); };
 }
-A.onAuthStateChanged(auth, async user => {
-  stopChat?.();
-  if (!user) return loginView();
-  try { await F.getDocs(F.query(F.collection(db, 'downloads'), F.limit(1))); }
-  catch (e) { await A.signOut(auth); return say(e.code === 'permission-denied' ? 'This account is not the admin. Check the UID in your Firebase rules: ' + user.uid : e.message, true); }
-  server = (await F.getDoc(F.doc(db, 'settings', 'public'))).data()?.workerUrl || '';
+A.onAuthStateChanged(auth, user => user ? enter() : (clearTimeout(chatTimer), loginView()));
+async function enter() {
+  $('root').innerHTML = '<p>Connecting to your server. The first time can take a minute…</p>';
+  try { await auth.currentUser.getIdToken(true); await api('/me'); }
+  catch (e) {
+    const verify = e.message === 'VERIFY';
+    $('root').innerHTML = `<div class="card narrow"><p>${verify ? 'Open the confirmation link in your email (check spam too), then tap Continue.' : 'Could not open the dashboard.'}</p><button id="go">Continue</button>${verify ? '<button class="ghost" id="resend">Send link again</button>' : ''}<button class="ghost" id="out">Sign out</button></div>`;
+    if (!verify) problem(e);
+    $('go').onclick = async () => { await auth.currentUser.reload(); say(''); enter(); };
+    $('out').onclick = () => A.signOut(auth);
+    if ($('resend')) $('resend').onclick = () => A.sendEmailVerification(auth.currentUser).then(() => say('Sent.'), () => say('Wait a minute before asking again.', true));
+    return;
+  }
+  say('');
   $('root').innerHTML = `<nav>${['apps','storage','downloads','messages','settings'].map(t => `<button data-tab="${t}">${t}</button>`).join('')}<button id="out">Sign out</button></nav><main id="main"></main>`;
   document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => show(b.dataset.tab));
   $('out').onclick = () => A.signOut(auth);
-  if (server) api('/accounts/list').catch(() => {});
-  show(server ? 'apps' : 'settings');
-});
+  show('apps');
+}
 async function show(t) {
-  tab = t; say(''); stopChat?.(); stopChat = null;
+  say(''); clearTimeout(chatTimer);
   document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
   $('main').innerHTML = '<p>Loading…</p>';
   try { await VIEWS[t](); } catch (e) { $('main').innerHTML = ''; problem(e); }
@@ -123,8 +134,7 @@ function editor(a = {}) {
       if (file) { progress('Checking the file…'); uploaded = await uploadApk(file, progress); Object.assign(data, {fileKey:uploaded.fileKey, fileSize:uploaded.size, downloadUrl:''}); }
       else if (data.downloadUrl && a.fileKey) data.fileKey = '';
       data.lastUpdated = file || !a.id ? new Date().toISOString() : a.lastUpdated || new Date().toISOString();
-      if (a.id) await F.updateDoc(F.doc(db, 'live_apps', a.id), data);
-      else await F.addDoc(F.collection(db, 'live_apps'), {...data, status:'approved', downloads:0, reviewCount:0});
+      await api('/apps/save', {id:a.id, data});
       uploaded = null;
       if (a.fileKey && data.fileKey !== undefined && data.fileKey !== a.fileKey) await api('/file/delete', {key:a.fileKey}).catch(() => {});
       await show('apps'); say('Saved. A new upload can take a minute before it downloads.');
@@ -136,65 +146,62 @@ function editor(a = {}) {
 }
 const VIEWS = {
   async apps() {
-    apps = await all(F.collection(db, 'live_apps'));
+    apps = (await api('/apps/list')).apps;
     $('main').innerHTML = `<button id="new">Add app</button>${apps.map((a, i) => `<div class="card row"><div class="grow"><b>${esc(a.name)}</b><small>${esc(a.developer)} · v${esc(a.version)} · ${a.downloads || 0} downloads${a.isPublished === false ? ' · hidden' : ''}${a.isSuspended ? ' · suspended' : ''}</small></div><button class="ghost" data-edit="${i}">Edit / update</button><button class="danger" data-del="${i}">Delete</button></div>`).join('') || '<p>No apps yet.</p>'}`;
     $('new').onclick = () => editor();
     document.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => editor(apps[b.dataset.edit]));
     document.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
       const a = apps[b.dataset.del];
       if (!confirm(`Delete ${a.name} and its APK? This cannot be undone.`)) return;
-      try { if (a.fileKey) await api('/file/delete', {key:a.fileKey}); await F.deleteDoc(F.doc(db, 'live_apps', a.id)); show('apps'); } catch (e) { problem(e); }
+      try { if (a.fileKey) await api('/file/delete', {key:a.fileKey}); await api('/apps/delete', {id:a.id}); show('apps'); } catch (e) { problem(e); }
     });
   },
   async storage() {
     const {accounts, mail} = await api('/accounts/list');
-    $('main').innerHTML = `<p>APKs go to the first storage with room. If it is full or fails, the next one is used.</p>${mail ? '' : '<p class="bad">Email is not set up yet on your server.</p>'}
+    $('main').innerHTML = `<p>APKs go to the first storage with room. If it is full or fails, the next one is used.</p>${mail ? '' : ''}
       ${accounts.map((a, i) => `<div class="card row"><div class="grow"><b>${i + 1}. ${esc(a.name || a.bucket)}</b><small>${esc(a.bucket)} · key ${esc(a.keyId)} · ${size(a.used)} of ${a.capGB} GB</small><meter max="${a.capGB * 1073741824}" value="${a.used}"></meter></div><button class="danger" data-id="${esc(a.id)}">Remove</button></div>`).join('')}
       <form id="add" class="card"><h3>Add more storage</h3><label>Nickname<input id="s_name"></label><label>Key ID<input id="s_keyId" required autocomplete="off"></label><label>Application key<input id="s_appKey" type="password" required autocomplete="new-password"></label><label>Bucket name<input id="s_bucket" required></label><label>Fill limit in GB<input id="s_capGB" type="number" step="0.1" value="9.5"></label><button>Test and save</button></form>`;
     $('add').onsubmit = async e => {
       e.preventDefault(); say('Testing the key…');
       try {
         const d = await api('/accounts/save', Object.fromEntries(['name','keyId','appKey','bucket','capGB'].map(k => [k, $('s_' + k).value])));
-        await show('storage'); say(d.cors === 'set' ? 'Storage connected and CORS rule added.' : 'Saved, but add the CORS rule in Backblaze yourself (see SETUP). Reason: ' + d.cors, d.cors !== 'set');
+        await show('storage'); say(d.cors === 'set' ? 'Storage connected and CORS rule added.' : 'Saved, but the CORS rule could not be added. Use a key with more access. Reason: ' + d.cors, d.cors !== 'set');
       } catch (x) { problem(x); }
     };
     document.querySelectorAll('[data-id]').forEach(b => b.onclick = async () => { if (!confirm('Remove this storage?')) return; try { await api('/accounts/delete', {id:b.dataset.id}); show('storage'); } catch (e) { problem(e); } });
   },
   async downloads() {
-    const [list, names] = await Promise.all([all(F.query(F.collection(db, 'downloads'), F.orderBy('timestamp', 'desc'), F.limit(100))), all(F.collection(db, 'live_apps'))]);
+    const [{list}, {apps:names}] = await Promise.all([api('/downloads'), api('/apps/list')]);
     $('main').innerHTML = `<p>Last ${list.length} downloads</p>${list.map(d => `<div class="card"><b>${esc(names.find(a => a.id === d.appId)?.name || d.appId)}</b><small>${esc(d.email || 'Not signed in')} · ${esc(when(d.timestamp))}</small><small>${esc(d.device)}</small></div>`).join('')}`;
   },
   async messages() {
-    const threads = await all(F.query(F.collection(db, 'threads'), F.orderBy('updatedAt', 'desc'), F.limit(100)));
+    const {list:threads} = await api('/threads');
     $('main').innerHTML = threads.map((t, i) => `<div class="card row"><div class="grow"><b>${t.unread ? '● ' : ''}${esc(t.name || t.email)}</b><small>${esc(t.email)} · ${esc(t.last)}</small></div><button data-open="${i}">Open</button></div>`).join('') || '<p>No messages yet.</p>';
     document.querySelectorAll('[data-open]').forEach(b => b.onclick = () => chat(threads[b.dataset.open]));
   },
   async settings() {
-    $('main').innerHTML = `<form id="srv" class="card"><h3>Server address</h3><label>Cloudflare Worker URL<input id="url" type="url" value="${esc(server)}" placeholder="https://hgt-store-api.yourname.workers.dev" required></label><button>Save</button></form>
-      <form id="pw" class="card"><h3>Change password</h3><label>Current password<input id="cur1" type="password" required></label><label>New password (12 or more characters)<input id="np" type="password" minlength="12" required autocomplete="new-password"></label><button>Change password</button></form>
+    $('main').innerHTML = `<form id="pw" class="card"><h3>Change password</h3><label>Current password<input id="cur1" type="password" required></label><label>New password (12 or more characters)<input id="np" type="password" minlength="12" required autocomplete="new-password"></label><button>Change password</button></form>
       <form id="em" class="card"><h3>Change email</h3><label>Current password<input id="cur2" type="password" required></label><label>New email<input id="ne" type="email" required></label><button>Send confirmation link</button></form>
-      <p><small>Your admin UID: ${esc(auth.currentUser.uid)}</small></p>`;
+      <form id="mail" class="card"><h3>Email alerts (optional)</h3><label>Apps Script web app URL<input id="murl" type="url" required></label><label>Secret word<input id="msecret" type="password" required></label><button>Save</button></form>`;
     const again = id => A.reauthenticateWithCredential(auth.currentUser, A.EmailAuthProvider.credential(auth.currentUser.email, $(id).value));
     const run = (form, fn, done) => { $(form).onsubmit = async e => { e.preventDefault(); say(''); try { await fn(); $(form).reset(); say(done); } catch (x) { x.code === 'auth/invalid-credential' ? say('Current password is wrong.', true) : problem(x); } }; };
-    $('srv').onsubmit = async e => { e.preventDefault(); try { server = $('url').value.trim().replace(/\/+$/, ''); await F.setDoc(F.doc(db, 'settings', 'public'), {workerUrl:server}, {merge:true}); await api('/accounts/list'); say('Server connected.'); } catch (x) { problem(x); } };
+    run('mail', () => api('/mail/save', {url:$('murl').value, secret:$('msecret').value}), 'Email alerts saved.');
     run('pw', async () => { await again('cur1'); await A.updatePassword(auth.currentUser, $('np').value); }, 'Password changed.');
     run('em', async () => { await again('cur2'); await A.verifyBeforeUpdateEmail(auth.currentUser, $('ne').value.trim()); }, 'Open the link sent to the new email to finish the change.');
   }
 };
 function chat(t) {
   $('main').innerHTML = `<div class="card"><b>${esc(t.name || t.email)}</b><small>${esc(t.email)}</small></div><div id="log"></div><form id="reply" class="card"><textarea id="text" rows="3" maxlength="2000" required placeholder="Your reply"></textarea><button>Send reply</button></form>`;
-  const ref = F.doc(db, 'threads', t.id), msgs = F.collection(db, 'threads', t.id, 'messages');
-  F.updateDoc(ref, {unread:false}).catch(() => {});
-  stopChat = F.onSnapshot(F.query(msgs, F.orderBy('at')), s => { const out = []; s.forEach(d => { const m = d.data(); out.push(`<div class="bubble ${m.from === 'admin' ? 'mine' : ''}">${esc(m.text)}</div>`); }); if ($('log')) $('log').innerHTML = out.join(''); }, problem);
+  const refresh = async () => {
+    clearTimeout(chatTimer);
+    if (!$('log')) return;
+    try { const {list} = await api('/thread', {uid:t.id}); if ($('log')) $('log').innerHTML = list.map(m => `<div class="bubble ${m.from === 'admin' ? 'mine' : ''}">${esc(m.text)}</div>`).join(''); } catch (e) { problem(e); }
+    chatTimer = setTimeout(refresh, 8000);
+  };
+  refresh();
   $('reply').onsubmit = async e => {
     e.preventDefault(); const text = $('text').value.trim(); if (!text) return;
-    try {
-      await F.addDoc(msgs, {from:'admin', text, at:new Date()});
-      await F.updateDoc(ref, {last:text.slice(0, 80), updatedAt:new Date(), unread:false});
-      $('text').value = '';
-      const sent = server ? (await api('/notify', {to:t.email, text}).catch(() => ({}))).sent : false;
-      say(sent ? 'Sent in the app and by email.' : 'Sent in the app. Email was not sent.', !sent);
-    } catch (x) { problem(x); }
+    try { const d = await api('/reply', {uid:t.id, text}); $('text').value = ''; say(d.sent ? 'Sent in the app and by email.' : 'Sent in the app.'); refresh(); } catch (x) { problem(x); }
   };
 }
 </script>
